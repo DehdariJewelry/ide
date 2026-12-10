@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -86,6 +87,83 @@ function formatFriendlyAIError(err: unknown, fallback: string): string {
   return fallback;
 }
 
+interface ServerReleaseEntry {
+  version: string;
+  date: string;
+  title: string;
+  added: string[];
+  improved: string[];
+  changed: string[];
+  sourceUrl?: string;
+}
+
+interface ServerReleaseManifest {
+  version: string;
+  releaseDate: string;
+  minSupportedVersion?: string;
+  releases: ServerReleaseEntry[];
+}
+
+function compareSemverStrings(a: string, b: string): number {
+  const pa = a.trim().replace(/^v/i, '').split('.').map((s) => Number.parseInt(s, 10) || 0);
+  const pb = b.trim().replace(/^v/i, '').split('.').map((s) => Number.parseInt(s, 10) || 0);
+  const maxLen = Math.max(pa.length, pb.length);
+  for (let i = 0; i < maxLen; i++) {
+    const na = pa[i] ?? 0;
+    const nb = pb[i] ?? 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
+function readLocalReleaseManifest(): ServerReleaseManifest {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'release-manifest.json'), 'utf8');
+    const parsed = JSON.parse(raw) as Partial<ServerReleaseManifest>;
+    return {
+      version: typeof parsed.version === 'string' ? parsed.version : '1.2585.01',
+      releaseDate: typeof parsed.releaseDate === 'string' ? parsed.releaseDate : '2026-12-10',
+      minSupportedVersion: parsed.minSupportedVersion,
+      releases: Array.isArray(parsed.releases) ? parsed.releases : [],
+    };
+  } catch {
+    return {
+      version: '1.2585.01',
+      releaseDate: '2026-12-10',
+      releases: [],
+    };
+  }
+}
+
+function parseMarkdownReleaseNotes(body: string): {
+  added: string[];
+  improved: string[];
+  changed: string[];
+} {
+  const added: string[] = [];
+  const improved: string[] = [];
+  const changed: string[] = [];
+  let bucket: 'added' | 'improved' | 'changed' = 'changed';
+
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^#{1,4}\s/.test(line)) {
+      if (/(add|اضافه|جدید|feature)/i.test(line)) bucket = 'added';
+      else if (/(improv|بهبود|ارتقا|enhance)/i.test(line)) bucket = 'improved';
+      else bucket = 'changed';
+      continue;
+    }
+    const bullet = line.replace(/^[-*•]\s*/, '').trim();
+    if (!bullet) continue;
+    if (bucket === 'added') added.push(bullet);
+    else if (bucket === 'improved') improved.push(bullet);
+    else changed.push(bullet);
+  }
+  return { added, improved, changed };
+}
+
 async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
@@ -96,7 +174,130 @@ async function startServer() {
     const aiAvailable = Boolean(
       process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
     );
-    res.json({ ok: true, aiAvailable });
+    const manifest = readLocalReleaseManifest();
+    res.json({ ok: true, aiAvailable, version: manifest.version });
+  });
+
+  app.get('/api/version', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+
+    const localManifest = readLocalReleaseManifest();
+    const rawRepo =
+      typeof req.query.repo === 'string' && req.query.repo.trim()
+        ? req.query.repo.trim()
+        : process.env.GITHUB_REPO?.trim() || '';
+
+    let latestVersion = localManifest.version;
+    let source: 'server' | 'github' = 'server';
+    let releases: ServerReleaseEntry[] = [...localManifest.releases];
+    let releaseUrl: string | undefined;
+    let githubError: string | undefined;
+
+    if (rawRepo) {
+      if (!/^[A-Za-z0-9_.-]{1,64}\/[A-Za-z0-9_.-]{1,64}$/.test(rawRepo)) {
+        return res.status(400).json({
+          error: 'فرمت نام مخزن گیتهاب نامعتبر است. نمونه صحیح: username/repo',
+        });
+      }
+
+      try {
+        let ghFound = false;
+        // 1) Try release-manifest.json on main branch
+        for (const branch of ['main', 'master']) {
+          const manifestUrl = `https://raw.githubusercontent.com/${rawRepo}/${branch}/release-manifest.json`;
+          const mRes = await fetch(manifestUrl, {
+            signal: AbortSignal.timeout(4500),
+            headers: { 'Cache-Control': 'no-cache' },
+          });
+          if (mRes.ok) {
+            const ghManifest = (await mRes.json()) as Partial<ServerReleaseManifest>;
+            if (typeof ghManifest.version === 'string' && ghManifest.version.trim()) {
+              ghFound = true;
+              if (compareSemverStrings(ghManifest.version, latestVersion) > 0) {
+                latestVersion = ghManifest.version.trim();
+                source = 'github';
+                releaseUrl = `https://github.com/${rawRepo}/releases`;
+              }
+              if (Array.isArray(ghManifest.releases)) {
+                const known = new Set(releases.map((r) => r.version));
+                for (const r of ghManifest.releases) {
+                  if (r && typeof r.version === 'string' && !known.has(r.version)) {
+                    releases.push({
+                      ...r,
+                      sourceUrl: `https://github.com/${rawRepo}/releases/tag/v${r.version.replace(/^v/i, '')}`,
+                    });
+                    known.add(r.version);
+                  }
+                }
+              }
+              break;
+            }
+          }
+        }
+
+        // 2) Also check formal GitHub Releases API
+        const apiUrl = `https://api.github.com/repos/${rawRepo}/releases/latest`;
+        const relRes = await fetch(apiUrl, {
+          signal: AbortSignal.timeout(4500),
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'idea-book-updater',
+          },
+        });
+        if (relRes.ok) {
+          ghFound = true;
+          const rel = (await relRes.json()) as {
+            tag_name?: string;
+            name?: string;
+            body?: string;
+            published_at?: string;
+            html_url?: string;
+          };
+          const relVer = (rel.tag_name || '').replace(/^v/i, '').trim();
+          if (relVer && compareSemverStrings(relVer, latestVersion) > 0) {
+            latestVersion = relVer;
+            source = 'github';
+            releaseUrl = rel.html_url || `https://github.com/${rawRepo}/releases`;
+            const parsedNotes = parseMarkdownReleaseNotes(rel.body || '');
+            const exists = releases.some((r) => r.version === relVer);
+            if (!exists) {
+              releases.unshift({
+                version: relVer,
+                date: (rel.published_at || '').slice(0, 10) || localManifest.releaseDate,
+                title: rel.name || `نسخه ${relVer}`,
+                added: parsedNotes.added,
+                improved: parsedNotes.improved,
+                changed: parsedNotes.changed,
+                sourceUrl: rel.html_url,
+              });
+            }
+          }
+        }
+
+        if (!ghFound) {
+          githubError = 'مخزن یا نسخه منتشرشده‌ای در گیتهاب پیدا نشد.';
+        }
+      } catch {
+        githubError = 'خطا در اتصال به گیتهاب برای بررسی نسخه جدید.';
+      }
+    }
+
+    releases.sort((a, b) => compareSemverStrings(b.version, a.version));
+    const latestRelease =
+      releases.find((r) => r.version === latestVersion) ?? releases[0] ?? null;
+
+    return res.json({
+      serverVersion: localManifest.version,
+      latestVersion,
+      source,
+      checkedAt: Date.now(),
+      repoSlug: rawRepo || undefined,
+      releaseUrl,
+      githubError,
+      latestRelease,
+      releases: releases.slice(0, 8),
+    });
   });
 
   app.post('/api/ai/transcribe', async (req, res) => {

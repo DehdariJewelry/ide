@@ -3,6 +3,7 @@ import { MotionConfig } from 'motion/react';
 import {
   Archive,
   BookOpenText,
+  Download,
   Home,
   Moon,
   Plus,
@@ -19,6 +20,7 @@ import {
 } from './services/db';
 import { generateFallbackTitle } from './services/classifier';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useAppUpdater } from './hooks/useAppUpdater';
 import { HomeView } from './components/HomeView';
 import { ArchiveView } from './components/ArchiveView';
 import { SearchView } from './components/SearchView';
@@ -50,6 +52,8 @@ export default function App() {
   });
 
   const isOnline = useOnlineStatus();
+  const updater = useAppUpdater();
+  const [dismissedUpdateBanner, setDismissedUpdateBanner] = useState(false);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -240,13 +244,19 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => navigateTo(item.id)}
-                className={`whitespace-nowrap shrink-0 py-1.5 transition-colors hover:text-[#0F5266] dark:hover:text-cyan-400 ${
+                className={`relative whitespace-nowrap shrink-0 py-1.5 transition-colors hover:text-[#0F5266] dark:hover:text-cyan-400 ${
                   view === item.id && !editingNote
                     ? 'font-bold text-[#0F5266] underline decoration-2 underline-offset-8 dark:text-cyan-400'
                     : ''
                 }`}
               >
                 {item.label}
+                {item.id === 'settings' && updater.hasUpdate && (
+                  <span
+                    className="mr-1.5 inline-block h-2 w-2 rounded-full bg-rose-500"
+                    title="نسخه جدید آماده است"
+                  />
+                )}
               </button>
             ))}
           </nav>
@@ -267,6 +277,32 @@ export default function App() {
 
       {/* Main Workspace */}
       <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-7 lg:px-8">
+        {updater.hasUpdate && !dismissedUpdateBanner && !editingNote && view !== 'settings' && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#0F5266]/30 bg-[#0F5266]/10 px-4 py-3 text-xs text-[#0F5266] dark:border-cyan-500/30 dark:bg-cyan-950/50 dark:text-cyan-200">
+            <div className="flex items-center gap-2 font-semibold">
+              <Download className="h-4 w-4 shrink-0" />
+              <span>
+                نسخه جدید ({updater.latestVersion}) در دسترس است — بدون اجازه شما نصب نمی‌شود.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigateTo('settings')}
+                className="min-h-[34px] rounded-xl bg-[#0F5266] px-3 py-1.5 font-semibold text-white hover:bg-[#0B3E4D]"
+              >
+                مشاهده تغییرات و بروزرسانی
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedUpdateBanner(true)}
+                className="min-h-[34px] rounded-xl px-2 py-1 text-slate-600 hover:bg-white/60 dark:text-slate-300"
+              >
+                بعداً
+              </button>
+            </div>
+          </div>
+        )}
         {loading ? (
           <div className="space-y-4">
             <div className="h-40 animate-pulse rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
@@ -339,6 +375,7 @@ export default function App() {
                 theme={theme}
                 onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
                 onDataRestored={loadNotes}
+                updater={updater}
               />
             )}
           </>
@@ -399,7 +436,12 @@ export default function App() {
                       : 'font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400'
                   }`}
                 >
-                  <Icon className="h-5 w-5" />
+                  <span className="relative">
+                    <Icon className="h-5 w-5" />
+                    {id === 'settings' && updater.hasUpdate && (
+                      <span className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-rose-500" />
+                    )}
+                  </span>
                   <span>{label}</span>
                 </button>
               );
