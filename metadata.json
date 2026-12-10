@@ -1,0 +1,6 @@
+{
+  "name": "IDEA BOOK | دفتر هوشمند ایده‌ها",
+  "description": "اپلیکیشن هوشمند و آفلاین‌محور برای ثبت سریع ایده‌های متنی، صوتی و نقاشی دستی با دسته‌بندی خودکار.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
