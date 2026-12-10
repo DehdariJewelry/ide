@@ -5,13 +5,31 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function resolveBasePath(): string {
+  const explicit = process.env.VITE_BASE_PATH?.trim();
+  if (explicit) {
+    const withLeading = explicit.startsWith('/') ? explicit : `/${explicit}`;
+    return withLeading.endsWith('/') ? withLeading : `${withLeading}/`;
+  }
+  const ghRepo = process.env.GITHUB_REPOSITORY?.trim();
+  if (process.env.GITHUB_ACTIONS === 'true' && ghRepo && ghRepo.includes('/')) {
+    const [owner, repo] = ghRepo.split('/');
+    if (repo && repo.toLowerCase() !== `${owner.toLowerCase()}.github.io`) {
+      return `/${repo}/`;
+    }
+  }
+  return '/';
+}
+
 export default defineConfig(() => {
   const pkg = JSON.parse(
     fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')
   ) as { version?: string };
   const appVersion = pkg.version || '1.2585.01';
+  const base = resolveBasePath();
 
   return {
+    base,
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
     },
@@ -28,7 +46,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: '/',
+          id: base,
           name: 'IDEA BOOK | دفتر هوشمند ایده‌ها',
           short_name: 'IDEA BOOK',
           description: 'هیچ ایده‌ای را از دست نده! ثبت سریع یادداشت متنی، ضبط صدا و نقاشی دستی به‌صورت آفلاین.',
@@ -37,23 +55,23 @@ export default defineConfig(() => {
           display: 'standalone',
           dir: 'rtl',
           lang: 'fa',
-          start_url: '/',
-          scope: '/',
+          start_url: base,
+          scope: base,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${base}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${base}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${base}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -62,7 +80,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallback: '/index.html',
+          navigateFallback: `${base}index.html`,
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
@@ -100,9 +118,7 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // Copies src/assets and release-manifest.json into dist/ for production & GitHub Pages
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -115,6 +131,13 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          const manifestSrc = path.resolve(__dirname, 'release-manifest.json');
+          if (fs.existsSync(distDir) && fs.existsSync(manifestSrc)) {
+            fs.copyFileSync(manifestSrc, path.resolve(distDir, 'release-manifest.json'));
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(path.resolve(distDir, '.nojekyll'), '');
           }
         },
       },

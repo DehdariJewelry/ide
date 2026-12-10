@@ -150,6 +150,9 @@ export async function enhanceWithServerAI(
   });
 
   if (!response.ok) {
+    if (response.status === 404) {
+      throw new Error('تحلیل هوشمند سرور در نسخه استاتیک (GitHub Pages) در دسترس نیست و دسته‌بندی آفلاین فعال است.');
+    }
     const err = (await response.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error || 'خطا در تحلیل هوشمند یادداشت');
   }
@@ -271,6 +274,9 @@ export async function transcribeAudioWithServerAI(
   });
 
   if (!response.ok) {
+    if (response.status === 404) {
+      throw new Error('سرویس تبدیل صوت به متن سرور در نسخه استاتیک (GitHub Pages) فعال نیست؛ فایل صوتی شما ذخیره شده است.');
+    }
     const err = (await response.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error || 'خطا در تبدیل صدا به متن');
   }
